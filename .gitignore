@@ -45,3 +45,5 @@ core/kernel/XKer*
 patches/*
 *_backup_*
 .backup/*
+*.session
+*.session

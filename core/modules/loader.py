@@ -112,7 +112,6 @@ CUSTOM_EMOJI = {
     "no_cmd": '<tg-emoji emoji-id="5429428837895141860">🫨</tg-emoji>',
     "author": '<tg-emoji emoji-id="5332630862137685609">💖</tg-emoji>',
     "lib": '<tg-emoji emoji-id="5359785904535774578">💼</tg-emoji>',
-    "bot": '<tg-emoji emoji-id="5372981976804366741">🤖</tg-emoji>',
     "wait": '<tg-emoji emoji-id="5326015457155620929">🧳</tg-emoji>',
     "link": '<tg-emoji emoji-id="5411527152212411235">🔗</tg-emoji>',
 }
@@ -129,6 +128,24 @@ RANDOM_EMOJIS = [
     "ʕ•ᴥ•ʔ",
     "(づ￣ ³￣)づ",
 ]
+
+
+# Labels of the rich cards. A language pack may override any of them with a
+# "rich_<name>" key in its "loader" section.
+RICH_LABELS = {
+    "ru": ("Команды", "Подробнее", "Исходник", "готово", "ошибка", "запрещено",
+           "внимание", "ошибка установки", "Лог установки"),
+    "rofl": ("Чё умеет", "Ещё приколы", "Откуда стырено", "кайф", "всё сломалось",
+             "нельзя", "осторожно", "не встало", "Простыня лога"),
+    "uk": ("Команди", "Детальніше", "Джерело", "готово", "помилка", "заборонено",
+           "увага", "помилка встановлення", "Лог встановлення"),
+    "en": ("Commands", "Details", "Source", "done", "error", "blocked",
+           "warning", "install failed", "Install log"),
+    "linux": ("Binaries", "Verbose", "Upstream", "ok", "failed", "denied",
+              "warn", "dpkg: error", "apt.log"),
+}
+RICH_NAMES = ("commands", "details", "source", "done", "error", "blocked",
+              "warning", "install_failed", "install_log")
 
 
 class Loader(ModuleBase):
@@ -160,6 +177,12 @@ class Loader(ModuleBase):
             description="Allow loading Hikka/Heroku compatible modules",
             validator=Boolean(),
         ),
+        ConfigValue(
+            "rich_mode",
+            False,
+            description="Show install results as Rich HTML cards",
+            validator=Boolean(),
+        ),
     )
 
     strings: dict | Strings = {"name": "loader"}
@@ -171,6 +194,7 @@ class Loader(ModuleBase):
             "loader_protect_system": True,
             "loader_show_banners": True,
             "loader_allow_hikka_modules": True,
+            "rich_mode": False,
         }
         config_dict = await self.kernel.get_module_config(self.name, defaults)
         self.config.from_dict(config_dict)
@@ -795,6 +819,15 @@ class Loader(ModuleBase):
                 else str(event.data)
             )
             msg, buttons = await self._handle_catalog(event, data_str)
+            cfg = self.get_config()
+            if cfg and cfg.get("rich_mode", False):
+                try:
+                    await event.edit_rich(
+                        self._to_rich(msg), buttons=buttons if buttons else None
+                    )
+                    return
+                except Exception as e:
+                    logger.debug(f"catalog rich edit failed: {e}")
             await event.edit(
                 msg, buttons=buttons if buttons else None, parse_mode="html"
             )
@@ -995,7 +1028,7 @@ class Loader(ModuleBase):
         cfg = self.get_config()
         force_unload = not (cfg and cfg.get("loader_protect_system", True))
         if module_name in self.kernel.system_modules:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "system_module_install_attempt",
@@ -1076,7 +1109,7 @@ class Loader(ModuleBase):
                             display_name = module_name
                             desc = self._module_description(None)
 
-                        await self._edit_with_emoji(
+                        await self._final(
                             event,
                             self.strings(
                                 "module_loaded",
@@ -1095,7 +1128,7 @@ class Loader(ModuleBase):
                         return
                     else:
                         add_log(f"Archive install failed: {msg_txt}")
-                        await self._edit_with_emoji(
+                        await self._final(
                             event,
                             self.strings(
                                 "module_not_found_repos",
@@ -1109,7 +1142,7 @@ class Loader(ModuleBase):
                     add_log(self.strings("log_download_url", url=module_or_url))
                     valid_url, url_error = validate_remote_url(module_or_url)
                     if not valid_url:
-                        await self._edit_with_emoji(
+                        await self._final(
                             msg or event,
                             self.strings(
                                 "url_exception",
@@ -1133,7 +1166,7 @@ class Loader(ModuleBase):
                                         "log_download_failed", status=resp.status
                                     )
                                 )
-                                await self._edit_with_emoji(
+                                await self._final(
                                     msg or event,
                                     self.strings(
                                         "url_download_error",
@@ -1147,7 +1180,7 @@ class Loader(ModuleBase):
                     await self.kernel.handle_error(
                         e, source="install_for_url", event=event
                     )
-                    await self._edit_with_emoji(
+                    await self._final(
                         event,
                         self.strings(
                             "url_exception",
@@ -1200,7 +1233,7 @@ class Loader(ModuleBase):
                             )
 
             if not code:
-                await self._edit_with_emoji(
+                await self._final(
                     event,
                     self.strings(
                         "module_not_found_repos",
@@ -1224,7 +1257,7 @@ class Loader(ModuleBase):
             if metadata.get("is_class_style") and metadata.get("class_name"):
                 class_name = metadata["class_name"]
                 if class_name in self.kernel.system_modules:
-                    await self._edit_with_emoji(
+                    await self._final(
                         event,
                         self.strings(
                             "system_module_install_attempt",
@@ -1393,7 +1426,7 @@ class Loader(ModuleBase):
                             module_name=post_meta_name,
                         )
                     )
-                    await self._edit_with_emoji(
+                    await self._final(
                         msg or event,
                         self.strings(
                             "system_module_install_attempt",
@@ -1419,7 +1452,7 @@ class Loader(ModuleBase):
             if is_hikka_module(code):
                 add_log(self.strings["log_hikka_detected"])
                 if not self._allow_hikka_modules():
-                    await self._edit_with_emoji(
+                    await self._final(
                         target_message(),
                         self.strings("hikka_disabled", warning=CUSTOM_EMOJI["warning"]),
                     )
@@ -1427,7 +1460,7 @@ class Loader(ModuleBase):
                         os.remove(file_path)
                     return
                 if not HIKKA_COMPAT:
-                    await self._edit_with_emoji(
+                    await self._final(
                         target_message(),
                         self.strings(
                             "hikka_no_compat", warning=CUSTOM_EMOJI["warning"]
@@ -1501,15 +1534,16 @@ class Loader(ModuleBase):
                 else:
                     add_log(self.strings("log_install_error", error=err))
                     log_text = "\n".join(install_log)
-                    await self._edit_with_emoji(
-                        msg,
-                        self.strings(
-                            "install_failed",
-                            blocked=CUSTOM_EMOJI["blocked"],
-                            idea=CUSTOM_EMOJI["idea"],
-                            log=html.escape(log_text),
-                        ),
-                    )
+                    if not await self._rich_failed(msg, log_text):
+                        await self._edit_with_emoji(
+                            msg,
+                            self.strings(
+                                "install_failed",
+                                blocked=CUSTOM_EMOJI["blocked"],
+                                idea=CUSTOM_EMOJI["idea"],
+                                log=html.escape(log_text),
+                            ),
+                        )
                     self._restore_backup_and_cleanup(
                         old_file_backup, old_file_backup_path, file_path, add_log
                     )
@@ -1614,22 +1648,23 @@ class Loader(ModuleBase):
                         module_name, is_system_target, old_file_backup_path, add_log
                     )
                 log_text = "\n".join(install_log)
-                await self._edit_with_emoji(
-                    target_message(),
-                    self.strings(
-                        "install_failed",
-                        blocked=CUSTOM_EMOJI["blocked"],
-                        idea=CUSTOM_EMOJI["idea"],
-                        log=html.escape(log_text),
-                    ),
-                )
+                if not await self._rich_failed(target_message(), log_text):
+                    await self._edit_with_emoji(
+                        target_message(),
+                        self.strings(
+                            "install_failed",
+                            blocked=CUSTOM_EMOJI["blocked"],
+                            idea=CUSTOM_EMOJI["idea"],
+                            log=html.escape(log_text),
+                        ),
+                    )
 
         except CommandConflictError as e:
             add_log(self.strings("log_conflict", error=e))
             log_text = "\n".join(install_log)
 
             if e.conflict_type == "system":
-                await self._edit_with_emoji(
+                await self._final(
                     target_message(),
                     self.strings(
                         "conflict_system_alt",
@@ -1639,7 +1674,7 @@ class Loader(ModuleBase):
                     ),
                 )
             elif e.conflict_type == "user":
-                await self._edit_with_emoji(
+                await self._final(
                     target_message(),
                     self.strings(
                         "conflict_user_alt",
@@ -1663,15 +1698,16 @@ class Loader(ModuleBase):
             add_log(self.strings("log_traceback", traceback=traceback.format_exc()))
 
             log_text = "\n".join(install_log)
-            await self._edit_with_emoji(
-                msg or event,
-                self.strings(
-                    "install_failed",
-                    blocked=CUSTOM_EMOJI["blocked"],
-                    idea=CUSTOM_EMOJI["idea"],
-                    log=html.escape(log_text),
-                ),
-            )
+            if not await self._rich_failed(msg or event, log_text):
+                await self._edit_with_emoji(
+                    msg or event,
+                    self.strings(
+                        "install_failed",
+                        blocked=CUSTOM_EMOJI["blocked"],
+                        idea=CUSTOM_EMOJI["idea"],
+                        log=html.escape(log_text),
+                    ),
+                )
             self._restore_backup_and_cleanup(
                 old_file_backup, old_file_backup_path, file_path, add_log
             )
@@ -1680,21 +1716,6 @@ class Loader(ModuleBase):
                     module_name, is_system_target, old_file_backup_path, add_log
                 )
             self.kernel._module_sources.pop(module_name, None)
-
-    def _get_guest_commands_list(
-        self, module_name: str
-    ) -> list[tuple[str, str, list[str]]]:
-        """Return guest commands (``@bot <cmd>``) registered by a module."""
-        register = getattr(self.kernel, "register", None)
-        getter = getattr(register, "get_module_guest_commands", None)
-        if not callable(getter):
-            return []
-        try:
-            lang = self.kernel.config.get("language", "ru")
-            return list(getter(module_name, lang) or [])
-        except Exception as e:
-            self.log.debug(f"guest commands lookup failed for {module_name}: {e}")
-            return []
 
     def _build_commands_list(
         self,
@@ -1706,67 +1727,46 @@ class Loader(ModuleBase):
         add_log: Callable,
     ) -> str:
         commands_list = ""
-        guest_commands = self._get_guest_commands_list(module_name)
-
-        if not commands and not guest_commands:
+        if not commands:
             return commands_list
 
-        if commands:
-            add_log(self.strings("log_commands_found", count=len(commands)))
+        add_log(self.strings("log_commands_found", count=len(commands)))
 
-            for cmd in commands:
-                cmd_desc = (
-                    descriptions.get(cmd)
-                    or (metadata or {}).get("commands", {}).get(cmd)
-                    or self.strings("no_cmd_desc", no_cmd=CUSTOM_EMOJI["no_cmd"])
-                )
-                command_line = self.strings(
-                    "command_line",
-                    crystal=CUSTOM_EMOJI["crystal"],
-                    prefix=self.get_prefix(),
-                    cmd=cmd,
-                    desc=cmd_desc,
-                )
+        for cmd in commands:
+            cmd_desc = (
+                descriptions.get(cmd)
+                or (metadata or {}).get("commands", {}).get(cmd)
+                or self.strings("no_cmd_desc", no_cmd=CUSTOM_EMOJI["no_cmd"])
+            )
+            command_line = self.strings(
+                "command_line",
+                crystal=CUSTOM_EMOJI["crystal"],
+                prefix=self.get_prefix(),
+                cmd=cmd,
+                desc=cmd_desc,
+            )
 
-                if cmd in aliases_info:
-                    aliases = aliases_info[cmd]
-                    if isinstance(aliases, str):
-                        aliases = [aliases]
-                    if aliases:
-                        alias_text = ", ".join(
-                            [f"<code>{self.get_prefix()}{a}</code>" for a in aliases]
-                        )
-                        command_line += self.strings(
-                            "aliases_text", alias_text=alias_text
-                        )
-                        add_log(
-                            self.strings(
-                                "log_aliases_found", cmd=cmd, aliases=", ".join(aliases)
-                            )
-                        )
-
-                commands_list += command_line + "\n"
-
-        # Guest commands (`@bot cmd`)
-        if guest_commands:
-            guest_emoji = CUSTOM_EMOJI["bot"]
-            bot_username = self.kernel.config.get("inline_bot_username") or "bot"
-            add_log(self.strings("log_guest_commands_found", count=len(guest_commands)))
-            for cmd, desc, aliases in guest_commands:
-                line = f"{guest_emoji} <code>@{bot_username} {cmd}</code>"
-                if desc:
-                    line += f" - <b>{desc}</b>"
+            if cmd in aliases_info:
+                aliases = aliases_info[cmd]
+                if isinstance(aliases, str):
+                    aliases = [aliases]
                 if aliases:
                     alias_text = ", ".join(
-                        f"<code>@{bot_username} {a}</code>" for a in aliases
+                        [f"<code>{self.get_prefix()}{a}</code>" for a in aliases]
                     )
-                    line += self.strings("aliases_text", alias_text=alias_text)
-                commands_list += line + "\n"
+                    command_line += self.strings("aliases_text", alias_text=alias_text)
+                    add_log(
+                        self.strings(
+                            "log_aliases_found", cmd=cmd, aliases=", ".join(aliases)
+                        )
+                    )
+
+            commands_list += command_line + "\n"
 
         # Inline commands
         inline_commands = self.kernel.get_module_inline_commands(module_name)
         if inline_commands:
-            inline_emoji = CUSTOM_EMOJI["bot"]
+            inline_emoji = '<tg-emoji emoji-id="5372981976804366741">🤖</tg-emoji>'
             bot_username = self.kernel.config.get("inline_bot_username", "bot")
             for cmd, desc in inline_commands:
                 if desc:
@@ -1846,6 +1846,222 @@ class Loader(ModuleBase):
 
         return module_name
 
+    def _rich_enabled(self, message) -> bool:
+        cfg = self.get_config()
+        if not cfg or not cfg.get("rich_mode", False):
+            return False
+        return bool(getattr(message, "chat_id", None)) and not getattr(
+            message, "guest_mode", False
+        )
+
+    def _label(self, name: str) -> str:
+        custom = self.strings.get(f"rich_{name}")
+        if custom:
+            return str(custom)
+        lang = self.kernel.config.get("language", "ru")
+        table = RICH_LABELS.get(lang, RICH_LABELS["en"])
+        return table[RICH_NAMES.index(name)]
+
+    def _loaded_phrases(self, has_commands: bool) -> tuple[str, str, str]:
+        """Title, description label and author label of the active pack.
+
+        Read from its own "module_loaded" template, so custom packs work too.
+        """
+        key = "module_loaded"
+        full = str(self.strings.get(key) or "")
+        title_source = full
+        if not has_commands:
+            title_source = str(self.strings.get(key + "_no_cmds") or full)
+        head = title_source.split("<blockquote")[0]
+        head = re.sub(r"<code>.*?</code>|\{[a-z_]+\}", "", head, flags=re.S)
+        title = " ".join(re.sub(r"<[^>]+>|\(\s*\)", " ", head).split())
+
+        def label(placeholder: str) -> str:
+            found = re.search(
+                r"\{" + placeholder + r"\}\s*(?:<b>)?([^<{\n]+?):", full
+            )
+            return found.group(1).strip() if found else ""
+
+        return title, label("idea"), label("emoji_author")
+
+    @staticmethod
+    def _badge(text: str, style: str | None = None) -> str:
+        attr = f' style="{style}"' if style else ""
+        return f'<tg-button type="disabled"{attr}>{text}</tg-button>'
+
+    async def _send_rich(self, message, text: str, rich_media=None) -> bool:
+        try:
+            result = await self.kernel.inline.rich_form(
+                message,
+                text,
+                rich_media=rich_media,
+                reply_to=getattr(message, "reply_to", None),
+            )
+            return bool(result and result[0])
+        except Exception as e:
+            self.log.error(f"Loader rich card error: {e}")
+            return False
+
+    async def _rich_failed(self, message, log_text: str) -> bool:
+        if not self._rich_enabled(message):
+            return False
+        log_text = log_text[-3000:]
+        return await self._send_rich(
+            message,
+            f"<blockquote>{CUSTOM_EMOJI['blocked']} "
+            f"{self._badge('Loader', 'primary')} "
+            f"{self._badge(self._label('install_failed'), 'danger')}</blockquote>\n"
+            f"<details><summary><b>{self._label('install_log')}</b></summary>"
+            f"<pre>{html.escape(log_text)}</pre></details>",
+        )
+
+    def _to_rich(self, text: str) -> str:
+        """Turn a classic loader message into the same card style."""
+        text = text.replace("<blockquote expandable>", "<blockquote>")
+        low = text.lower()
+        marks = {
+            "success": (self._label("done"), "success"),
+            "error": (self._label("error"), "danger"),
+            "blocked": (self._label("blocked"), "danger"),
+            "warning": (self._label("warning"), "danger"),
+            "confused": (self._label("warning"), "danger"),
+        }
+        state = None
+        for key, mark in marks.items():
+            match = re.search(r'emoji-id="(\d+)"', CUSTOM_EMOJI[key])
+            if match and match.group(1) in low:
+                state = mark
+                break
+        head = self._badge("Loader", "primary")
+        if state:
+            head += " " + self._badge(*state)
+        parts = [f"<blockquote>{head}</blockquote>"]
+        pieces = re.split(r"(<blockquote>.*?</blockquote>|<pre>.*?</pre>)", text, flags=re.S)
+        for piece in pieces:
+            piece = piece.strip()
+            if not piece:
+                continue
+            if piece.startswith("<pre>"):
+                parts.append(piece)
+                continue
+            if piece.startswith("<blockquote>"):
+                piece = piece[len("<blockquote>") : -len("</blockquote>")].strip()
+            piece = piece.replace("\n", "<br>")
+            parts.append(f"<blockquote>{piece}</blockquote>")
+        return "\n".join(parts)
+
+    async def _final(self, message, text: str, **kwargs) -> bool:
+        """Last message of a command: rich card, classic text as fallback."""
+        if not kwargs and len(text) < 8000 and self._rich_enabled(message):
+            if await self._send_rich(message, self._to_rich(text)):
+                return True
+        return await self._edit_with_emoji(message, text, **kwargs)
+
+    async def _rich_loaded(
+        self,
+        message,
+        metadata: dict,
+        module_scope: str,
+        display_name: str,
+        commands_list: str,
+        notes: list[str],
+        banner_url: str | None,
+    ) -> bool:
+        if not self._rich_enabled(message):
+            return False
+        meta = metadata or {}
+        lang = self.kernel.config.get("language", "ru")
+        commands, aliases_info, descriptions = (
+            self.kernel._loader.get_module_commands(module_scope, lang)
+        )
+        prefix = html.escape(self.get_prefix())
+
+        def row(command: str, desc, aliases=(), style="primary") -> str:
+            badges = "".join(
+                f' <tg-button type="copy_text" style="{kind}" '
+                f'text="{html.escape(name)}">{html.escape(name)}</tg-button>'
+                for name, kind in [(command, style)] + [(a, "link") for a in aliases]
+            ).strip()
+            return f"<blockquote>{badges}<br>{desc}</blockquote>" if desc else (
+                f"<blockquote>{badges}</blockquote>"
+            )
+
+        raw_prefix = self.get_prefix()
+        items = []
+        for cmd in commands or []:
+            desc = descriptions.get(cmd) or meta.get("commands", {}).get(cmd)
+            aliases = aliases_info.get(cmd) or []
+            if isinstance(aliases, str):
+                aliases = [aliases]
+            items.append(
+                row(raw_prefix + cmd, desc, [raw_prefix + a for a in aliases])
+            )
+        bot = self.kernel.config.get("inline_bot_username", "bot")
+        for cmd, desc in self.kernel.get_module_inline_commands(module_scope) or []:
+            items.append(row(f"@{bot} {cmd}", desc, style="success"))
+
+        parts = []
+        if banner_url:
+            parts.append('<img src="tg://photo?id=banner"/>')
+        parts.append(
+            f"<blockquote>{CUSTOM_EMOJI['success']} "
+            f"{self._badge('Loader', 'primary')} › "
+            f"<b>{html.escape(str(display_name))}</b> "
+            f"{self._badge('v' + html.escape(str(meta.get('version', '?'))), 'success')}"
+            "</blockquote>"
+        )
+        title, about, author_label = self._loaded_phrases(bool(items))
+        if title:
+            parts.append(f"<p><b>{title}</b></p>")
+        description = self._module_description(metadata)
+        if description:
+            lead = f"<b>{about}:</b> " if about else ""
+            parts.append(
+                f"<blockquote>{CUSTOM_EMOJI['idea']} {lead}<i>{description}</i></blockquote>"
+            )
+        if items:
+            opened = " open" if len(items) <= 6 else ""
+            parts.append(
+                f"<details{opened}><summary>{CUSTOM_EMOJI['crystal']} <b>{self._label('commands')}</b> "
+                f"{self._badge(str(len(items)))}</summary>{''.join(items)}</details>"
+            )
+        conflicts = commands_list.find("<b>Command conflicts")
+        if conflicts != -1:
+            tail = commands_list[conflicts:].strip().replace("\n", "<br>")
+            notes = [*notes, tail]
+        placeholders = self._build_placeholders_block(module_scope).strip()
+        if placeholders:
+            notes = [*notes, placeholders.replace("\n", "<br>")]
+        if notes:
+            body = "".join(
+                f"<blockquote>{CUSTOM_EMOJI['lib']} {note}</blockquote>"
+                for note in notes
+            )
+            parts.append(f"<details><summary><b>{self._label('details')}</b></summary>{body}</details>")
+
+        foot = [
+            CUSTOM_EMOJI["author"],
+            f"<b>{author_label}:</b>" if author_label else "",
+            self._badge(html.escape(str(meta.get("author", "unknown")))),
+        ]
+        source = self.kernel._module_sources.get(module_scope)
+        url = source.get("url") if isinstance(source, dict) else source
+        if isinstance(url, str) and url.startswith(("http://", "https://")):
+            foot.append(
+                f'{CUSTOM_EMOJI["link"]} <tg-button type="url" style="primary" '
+                f'url="{html.escape(url)}">{self._label("source")}</tg-button>'
+            )
+        parts.append(f"<p>{' '.join(foot)}</p>")
+
+        text = "\n".join(parts)
+        media = {"banner": banner_url} if banner_url else None
+        if await self._send_rich(message, text, media):
+            return True
+        if banner_url:
+            # a broken banner link must not cost the whole card
+            return await self._send_rich(message, "\n".join(parts[1:]))
+        return False
+
     async def _send_module_loaded(
         self,
         message,
@@ -1887,6 +2103,23 @@ class Loader(ModuleBase):
             )
         final_msg += self._build_placeholders_block(module_scope)
 
+        banner = None
+        if show_banners and str(banner_url or "").startswith(("http://", "https://")):
+            banner = banner_url
+        notes = [
+            html.escape(note) for note in (module_type_text, module_config_text) if note
+        ]
+        if await self._rich_loaded(
+            message,
+            metadata,
+            module_scope,
+            display_name,
+            commands_list,
+            notes,
+            banner,
+        ):
+            return
+
         if (
             show_banners
             and banner_url
@@ -1913,7 +2146,7 @@ class Loader(ModuleBase):
     )
     async def cmd_iload(self, event) -> None:
         if not event.is_reply:
-            await self._edit_with_emoji(
+            await self._final(
                 event, self.strings("reply_to_py", warning=CUSTOM_EMOJI["warning"])
             )
             return
@@ -1932,7 +2165,7 @@ class Loader(ModuleBase):
         )
 
         if not file_name:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings("reply_to_py", warning=CUSTOM_EMOJI["warning"]),
             )
@@ -1974,7 +2207,7 @@ class Loader(ModuleBase):
                     archive_bytes, temp_dir
                 )
                 if not result.success:
-                    await self._edit_with_emoji(
+                    await self._final(
                         event,
                         f"{CUSTOM_EMOJI['error']} <b>Archive extraction failed:</b> {result.error}",
                     )
@@ -1989,7 +2222,7 @@ class Loader(ModuleBase):
                     module_name = result.metadata.name
 
                 if module_name in self.kernel.system_modules:
-                    await self._edit_with_emoji(
+                    await self._final(
                         event,
                         self.strings(
                             "system_module_install_attempt",
@@ -2145,7 +2378,7 @@ class Loader(ModuleBase):
                         loaded_modules.append(actual_module_name)
                     else:
                         rollback_created_paths()
-                        await self._edit_with_emoji(
+                        await self._final(
                             event,
                             f"{CUSTOM_EMOJI['error']} <b>Failed to load module:</b> {msg_txt}",
                         )
@@ -2157,7 +2390,7 @@ class Loader(ModuleBase):
                         if mod.name in self.kernel.system_modules
                     ]
                     if system_conflicts:
-                        await self._edit_with_emoji(
+                        await self._final(
                             event,
                             f"{CUSTOM_EMOJI['confused']} <b>System module conflict:</b> {', '.join(system_conflicts)}",
                         )
@@ -2188,7 +2421,7 @@ class Loader(ModuleBase):
                                 break
 
                     if failed_modules:
-                        await self._edit_with_emoji(
+                        await self._final(
                             event,
                             f"{CUSTOM_EMOJI['error']} <b>Failed to load module:</b> {failed_modules[0]}",
                         )
@@ -2229,7 +2462,7 @@ class Loader(ModuleBase):
                         + "\n"
                     )
 
-                await self._edit_with_emoji(
+                await self._final(
                     event,
                     self.strings(
                         "module_loaded",
@@ -2252,7 +2485,7 @@ class Loader(ModuleBase):
                 await self.kernel.handle_error(
                     e, message="Archive install failed", event=event
                 )
-                await self._edit_with_emoji(
+                await self._final(
                     event,
                     f"{CUSTOM_EMOJI['error']} <b>Archive install error:</b> {str(e)[:200]}",
                 )
@@ -2278,7 +2511,7 @@ class Loader(ModuleBase):
         force_unload = not (cfg and cfg.get("loader_protect_system", True))
 
         if module_name in self.kernel.system_modules:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "system_module_update_attempt",
@@ -2375,7 +2608,7 @@ class Loader(ModuleBase):
             if metadata.get("is_class_style") and metadata.get("class_name"):
                 class_name = metadata["class_name"]
                 if class_name in self.kernel.system_modules:
-                    await self._edit_with_emoji(
+                    await self._final(
                         event,
                         self.strings(
                             "system_module_install_attempt",
@@ -2425,7 +2658,7 @@ class Loader(ModuleBase):
                     f"[iload] canonical name: {canonical!r} (uploaded as: {module_name!r})"
                 )
                 if canonical in self.kernel.system_modules:
-                    await self._edit_with_emoji(
+                    await self._final(
                         event,
                         self.strings(
                             "system_module_install_attempt",
@@ -2454,7 +2687,7 @@ class Loader(ModuleBase):
                         f"[iload] canonical name: {canonical!r} (uploaded as: {module_name!r})"
                     )
                     if canonical in self.kernel.system_modules:
-                        await self._edit_with_emoji(
+                        await self._final(
                             event,
                             self.strings(
                                 "system_module_install_attempt",
@@ -2516,7 +2749,7 @@ class Loader(ModuleBase):
             if is_hikka_module(code):
                 add_log(self.strings["log_hikka_detected"])
                 if not self._allow_hikka_modules():
-                    await self._edit_with_emoji(
+                    await self._final(
                         msg,
                         self.strings("hikka_disabled", warning=CUSTOM_EMOJI["warning"]),
                     )
@@ -2525,7 +2758,7 @@ class Loader(ModuleBase):
                     )
                     return
                 if not HIKKA_COMPAT:
-                    await self._edit_with_emoji(
+                    await self._final(
                         msg,
                         self.strings(
                             "hikka_no_compat", warning=CUSTOM_EMOJI["warning"]
@@ -2649,15 +2882,16 @@ class Loader(ModuleBase):
             else:
                 add_log(self.strings("log_install_error", error=message_text))
                 log_text = "\n".join(install_log)
-                await self._edit_with_emoji(
-                    msg,
-                    self.strings(
-                        "install_failed",
-                        blocked=CUSTOM_EMOJI["blocked"],
-                        idea=CUSTOM_EMOJI["idea"],
-                        log=html.escape(log_text),
-                    ),
-                )
+                if not await self._rich_failed(msg, log_text):
+                    await self._edit_with_emoji(
+                        msg,
+                        self.strings(
+                            "install_failed",
+                            blocked=CUSTOM_EMOJI["blocked"],
+                            idea=CUSTOM_EMOJI["idea"],
+                            log=html.escape(log_text),
+                        ),
+                    )
                 self._restore_backup_and_cleanup(
                     old_file_backup, old_file_backup_path, file_path, add_log
                 )
@@ -2667,7 +2901,7 @@ class Loader(ModuleBase):
             log_text = "\n".join(install_log)
 
             if e.conflict_type == "system":
-                await self._edit_with_emoji(
+                await self._final(
                     msg,
                     self.strings(
                         "conflict_system",
@@ -2679,7 +2913,7 @@ class Loader(ModuleBase):
                 )
             elif e.conflict_type == "user":
                 owner_module = self.kernel.command_owners.get(e.command, "unknown")
-                await self._edit_with_emoji(
+                await self._final(
                     msg,
                     self.strings(
                         "conflict_user",
@@ -2700,15 +2934,16 @@ class Loader(ModuleBase):
 
             add_log(self.strings("log_traceback", traceback=traceback.format_exc()))
             log_text = "\n".join(install_log)
-            await self._edit_with_emoji(
-                msg,
-                self.strings(
-                    "install_failed",
-                    blocked=CUSTOM_EMOJI["blocked"],
-                    idea=CUSTOM_EMOJI["idea"],
-                    log=html.escape(log_text),
-                ),
-            )
+            if not await self._rich_failed(msg, log_text):
+                await self._edit_with_emoji(
+                    msg,
+                    self.strings(
+                        "install_failed",
+                        blocked=CUSTOM_EMOJI["blocked"],
+                        idea=CUSTOM_EMOJI["idea"],
+                        log=html.escape(log_text),
+                    ),
+                )
             await self.kernel.handle_error(
                 e, source="install_module_handler", event=event
             )
@@ -2735,7 +2970,7 @@ class Loader(ModuleBase):
             except Exception as e:
                 self.kernel.logger.error(f"Error calling inline catalog: {e}")
 
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "dlm_usage",
@@ -2791,7 +3026,7 @@ class Loader(ModuleBase):
                     if errors:
                         final_msg += f"\n<blockquote expandable>{'<br>'.join(errors)}</blockquote>"
 
-                await self._edit_with_emoji(event, final_msg)
+                await self._final(event, final_msg)
                 return
             else:
                 module_name = args[2]
@@ -2815,7 +3050,7 @@ class Loader(ModuleBase):
                             found = True
                             metadata = await self.kernel.get_module_metadata(code)
                             metadata = self._enrich_metadata(metadata, code)
-                            await self._edit_with_emoji(
+                            await self._final(
                                 msg,
                                 self.strings(
                                     "module_info",
@@ -2840,7 +3075,7 @@ class Loader(ModuleBase):
                         )
 
                 if not found:
-                    await self._edit_with_emoji(
+                    await self._final(
                         msg,
                         self.strings(
                             "module_not_found",
@@ -2856,7 +3091,7 @@ class Loader(ModuleBase):
 
         if args[1] in ["-send", "-s", "--send"]:
             if len(args) < 3:
-                await self._edit_with_emoji(
+                await self._final(
                     event,
                     self.strings(
                         "dlm_send_usage",
@@ -2907,7 +3142,7 @@ class Loader(ModuleBase):
     async def cmd_um(self, event) -> None:
         args = self.args_raw(event)
         if not args:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "um_usage",
@@ -3031,7 +3266,7 @@ class Loader(ModuleBase):
                 + "</blockquote>"
             )
 
-        await self._edit_with_emoji(event, "\n".join(msg_parts))
+        await self._final(event, "\n".join(msg_parts))
 
     @command(
         "unlm",
@@ -3042,7 +3277,7 @@ class Loader(ModuleBase):
     async def cmd_unlm(self, event) -> None:
         args = event.raw_text.split()
         if len(args) < 2:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "unlm_usage",
@@ -3055,7 +3290,7 @@ class Loader(ModuleBase):
         module_name = args[1]
         actual_name, _ = self.kernel._loader.find_module_case_insensitive(module_name)
         if actual_name is None:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "module_not_found_um",
@@ -3067,26 +3302,9 @@ class Loader(ModuleBase):
 
         module_name = actual_name
         file_path = self.kernel._loader.get_module_path(module_name)
-        from core.lib.mixin.module_utils import has_scop_flag
-        
-        try:
-            with open(file_path, encoding="utf-8") as f:
-                code = f.read()
-            if has_scop_flag(code, "no_unlm") or has_scop_flag(code, "no_ml"):
-                await self.edit(
-                    event,
-                    self.strings(
-                        "module_protection_unlm",
-                        warning=CUSTOM_EMOJI["warning"],
-                        module=module_name,
-                    ),
-                )
-                return
-        except OSError:
-            pass
 
         if not os.path.exists(file_path):
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings("module_file_not_found", warning=CUSTOM_EMOJI["warning"]),
             )
@@ -3135,7 +3353,7 @@ class Loader(ModuleBase):
             modules_to_reload = list(self.kernel.loaded_modules.keys())
             if not modules_to_reload:
                 self.kernel.logger.debug("[reload] no-loaded-modules")
-                await self._edit_with_emoji(
+                await self._final(
                     event, self.strings("no_modules", folder=CUSTOM_EMOJI["folder"])
                 )
                 return
@@ -3232,7 +3450,7 @@ class Loader(ModuleBase):
                     failed_list += self.strings("and_more", count=failed_count - 10)
 
                 if success_count > 0:
-                    await self._edit_with_emoji(
+                    await self._final(
                         msg,
                         self.strings(
                             "reload_all_partial",
@@ -3244,7 +3462,7 @@ class Loader(ModuleBase):
                         ),
                     )
                 else:
-                    await self._edit_with_emoji(
+                    await self._final(
                         msg,
                         self.strings(
                             "reload_all_failed",
@@ -3255,7 +3473,7 @@ class Loader(ModuleBase):
                     )
             else:
                 if success_count == 1:
-                    await self._edit_with_emoji(
+                    await self._final(
                         msg,
                         self.strings(
                             "reload_all_success_one",
@@ -3265,7 +3483,7 @@ class Loader(ModuleBase):
                         ),
                     )
                 else:
-                    await self._edit_with_emoji(
+                    await self._final(
                         msg,
                         self.strings(
                             "reload_all_success",
@@ -3289,7 +3507,7 @@ class Loader(ModuleBase):
                 list(self.kernel.loaded_modules.keys()),
                 list(self.kernel.system_modules.keys()),
             )
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "module_not_found_um",
@@ -3304,7 +3522,7 @@ class Loader(ModuleBase):
         is_system = module_name in self.kernel.system_modules
 
         if is_system:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "system_module_update_attempt",
@@ -3322,7 +3540,7 @@ class Loader(ModuleBase):
                 file_path,
                 is_system,
             )
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings("module_file_not_found", warning=CUSTOM_EMOJI["warning"]),
             )
@@ -3373,15 +3591,16 @@ class Loader(ModuleBase):
                 self.kernel.logger.error(
                     "[reload] deps install failed for %s: %s", module_name, e
                 )
-                await self._edit_with_emoji(
-                    msg,
-                    self.strings(
-                        "install_failed",
-                        blocked=CUSTOM_EMOJI["blocked"],
-                        idea=CUSTOM_EMOJI["idea"],
-                        log=html.escape(str(e)),
-                    ),
-                )
+                if not await self._rich_failed(msg, str(e)):
+                    await self._edit_with_emoji(
+                        msg,
+                        self.strings(
+                            "install_failed",
+                            blocked=CUSTOM_EMOJI["blocked"],
+                            idea=CUSTOM_EMOJI["idea"],
+                            log=html.escape(str(e)),
+                        ),
+                    )
                 return
 
         instance = self.kernel.loaded_modules.get(
@@ -3402,7 +3621,7 @@ class Loader(ModuleBase):
                     module_name, force=force_unload
                 )
             except PermissionError:
-                await self._edit_with_emoji(
+                await self._final(
                     msg,
                     self.strings(
                         "system_module_unload_attempt",
@@ -3445,7 +3664,7 @@ class Loader(ModuleBase):
             )
             emoji = random.choice(RANDOM_EMOJIS)
             self.kernel.logger.info(f"Moдyль {actual_module_name} пepeзaгpyжeн")
-            await self._edit_with_emoji(
+            await self._final(
                 msg,
                 self.strings(
                     "reload_success",
@@ -3459,7 +3678,7 @@ class Loader(ModuleBase):
             await self.kernel.handle_error(
                 Exception(message_text), source="reload_module_handler", event=event
             )
-            await self._edit_with_emoji(
+            await self._final(
                 msg, self.strings("reload_error", warning=CUSTOM_EMOJI["warning"])
             )
 
@@ -3472,7 +3691,7 @@ class Loader(ModuleBase):
     async def cmd_addrepo(self, event) -> None:
         args = event.raw_text.split()
         if len(args) < 2:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "addrepo_usage",
@@ -3485,7 +3704,7 @@ class Loader(ModuleBase):
         url = args[1].strip()
         success, message = await self.kernel.add_repository(url)
 
-        await self._edit_with_emoji(
+        await self._final(
             event,
             f"{CUSTOM_EMOJI['success'] if success else CUSTOM_EMOJI['warning']} <b>{message}</b>",
         )
@@ -3499,7 +3718,7 @@ class Loader(ModuleBase):
     async def cmd_delrepo(self, event) -> None:
         args = event.raw_text.split()
         if len(args) < 2:
-            await self._edit_with_emoji(
+            await self._final(
                 event,
                 self.strings(
                     "delrepo_usage",
@@ -3510,7 +3729,7 @@ class Loader(ModuleBase):
             return
 
         success, message = await self.kernel.remove_repository(args[1])
-        await self._edit_with_emoji(
+        await self._final(
             event,
             f"{CUSTOM_EMOJI['success'] if success else CUSTOM_EMOJI['warning']} <b>{message}</b>",
         )

@@ -245,6 +245,15 @@ class TesterMod(ModuleBase):
                     validator=Placeholders(placeholder_scope="any"),
                 ),
                 ConfigValue(
+                    "rich_mode",
+                    False,
+                    description=(
+                        "Send custom_text as Rich HTML. "
+                        'Use <img src="tg://photo?id=banner_url"/> for banner_url.'
+                    ),
+                    validator=Boolean(),
+                ),
+                ConfigValue(
                     "start_emoji",
                     CUSTOM_EMOJI["✏️"],
                     description="Start emoji for .ping",
@@ -720,6 +729,10 @@ class TesterMod(ModuleBase):
 <blockquote>{start_emoji} <b>{self.strings("raw_ping")}:</b> {raw_ping_display}</blockquote>
 <blockquote>{start_emoji} <b>{self.strings("uptime")}:</b> {uptime}</blockquote>"""
 
+            if custom_text and self.config.get("rich_mode"):
+                if await self._send_rich_ping(event, msg, response, banner_url):
+                    return
+
             if (
                 banner_url
                 and quote_media
@@ -769,6 +782,87 @@ class TesterMod(ModuleBase):
             )
             self.log.error(f"Ping error: {e}")
             await self.kernel.handle_error(e, message='Failed command "ping"')
+
+    async def _is_premium(self) -> bool:
+        me = self.cache.get("tester:me")
+        if me is None:
+            try:
+                me = await self.kernel.client.get_me()
+                self.cache.set("tester:me", me, ttl=3600)
+            except Exception:
+                return False
+        return bool(getattr(me, "premium", False))
+
+    async def _send_rich_ping(
+        self, event: Any, msg: Any, text: str, banner_url: str | None
+    ) -> bool:
+        """Send .ping as a rich card. False means: use plain HTML.
+
+        Premium: first turn the user's own message into the card (no "via
+        bot"); if Telegram refuses, <tg-button> badges become <code>, then
+        the inline bot is used. Without Premium the emoji become tg://emoji
+        links; if even that is refused, ordinary characters.
+        """
+        import re as _re
+
+        from utils.tg_emoji import tg_emoji_to_link
+
+        def plain(s: str) -> str:
+            return _re.sub(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", r"\1", s, flags=16)
+
+        def no_badges(s: str) -> str:
+            return _re.sub(
+                r"<tg-button\b[^>]*>(.*?)</tg-button>", r"<code>\1</code>", s, flags=16
+            )
+
+        try:
+            premium = await self._is_premium()
+            rich_media = None
+            if banner_url and "id=banner_url" in text:
+                rich_media = {"banner_url": banner_url}
+
+            target = msg if getattr(msg, "out", False) else event
+            # A banner needs the file upload of the inline form, so the
+            # direct edit is only for cards without media.
+            if (
+                premium
+                and rich_media is None
+                and getattr(target, "out", False)
+                and not getattr(self, "_direct_off", False)
+            ):
+                last = ""
+                for variant in (text, no_badges(text)):
+                    for _ in range(2):
+                        try:
+                            await target.edit_rich(html=variant, fallback=False)
+                            return True
+                        except Exception as err:
+                            last = str(err)
+                            if "not modified" in last.lower():
+                                return True
+                            if "EMOJI" in last or "DOCUMENT_INVALID" in last:
+                                variant = plain(variant)
+                                continue
+                            break
+                if "RICH_MESSAGE" in last or "PREMIUM" in last:
+                    self._direct_off = True
+
+            body = text if premium else tg_emoji_to_link(text)
+            for _ in range(2):
+                result = await self.subinline.rich_form(
+                    msg,
+                    body,
+                    rich_media=rich_media,
+                    reply_to=getattr(event, "reply_to", None),
+                )
+                # inline_form reports failures as (False, None) instead of raising
+                if result and result[0]:
+                    return True
+                body = plain(text)  # retry once without custom emoji
+            return False
+        except Exception as e:
+            self.log.error(f"Ping rich mode error: {e}")
+            return False
 
     async def _build_custom_text(
         self,
